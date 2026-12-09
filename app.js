@@ -1,0 +1,60 @@
+const $=id=>document.getElementById(id);
+const groups={亮度:[['exposure','曝光',-3,3],['contrast','对比度'],['highlights','高光'],['shadows','阴影'],['whites','白色'],['blacks','黑色']],颜色:[['temperature','色温'],['tint','色调'],['vibrance','自然饱和度'],['saturation','饱和度']],效果:[['denoise','降噪强度',0,100],['texture','纹理'],['clarity','清晰度'],['dehaze','去除薄雾'],['vignette','晕影'],['grain','颗粒',0,100]]};
+let settings={},img,result,original,worker,timer,serial=0,picking=false;
+const canvas=$('preview'),ctx=canvas.getContext('2d');
+function setAdjustment(id,value,formatInput=true){
+ const range=$(id),numeric=Number(value);if(!Number.isFinite(numeric))return;
+ const rounded=Number(Math.max(Number(range.min),Math.min(Number(range.max),numeric)).toFixed(2));
+ settings[id]=rounded;range.value=rounded;
+ if(formatInput)$('n_'+id).value=rounded.toFixed(2);
+}
+for(const [title,items]of Object.entries(groups)){
+ const box=document.createElement('details');box.open=true;box.innerHTML='<summary>'+title+'</summary>';
+ for(const [id,name,min=-100,max=100]of items){
+  settings[id]=0;const l=document.createElement('label');
+  l.innerHTML=name+' <input type="number" inputmode="decimal" style="width:90px" id="n_'+id+'" value="0.00" min="'+min+'" max="'+max+'" step="0.01"><input type="range" id="'+id+'" value="0" min="'+min+'" max="'+max+'" step="0.01">';
+  box.append(l);if(id==='denoise'){const help=document.createElement('p');help.className='help';help.textContent='0 为关闭。先平滑原图杂点，再调色和转换地毯；强度过高会损失细节。抖动生成的点状纹理请调低左侧抖动强度。';box.append(help);}
+  l.oninput=e=>{
+   // Keep intermediate input such as a minus sign or decimal point while typing.
+   if(e.target.value===''||!Number.isFinite(e.target.valueAsNumber))return;
+   setAdjustment(id,e.target.valueAsNumber,e.target.type==='range');
+   if(id==='temperature'||id==='tint')$('wb').value='custom';schedule();
+  };
+  l.querySelector('input[type=number]').onblur=()=>setAdjustment(id,settings[id]);
+ }
+ const b=document.createElement('button');b.textContent='重置本组';
+ b.onclick=()=>{items.forEach(([id])=>setAdjustment(id,0));schedule();};box.append(b);$('controls').append(box);
+}
+function busy(v){for(const id of ['export','png','csv','split','picker'])$(id).disabled=v;}
+function source(w,h){const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d');x.fillStyle=$('bg').value;x.fillRect(0,0,w,h);let dw=w,dh=h;if($('fit').value!=='stretch'){const scale=($('fit').value==='cover'?Math.max:Math.min)(w/img.width,h/img.height)*Number($('cropzoom').value)/100;dw=img.width*scale;dh=img.height*scale;}x.drawImage(img,(w-dw)/2+Math.abs(w-dw)*Number($('panx').value)/200,(h-dh)/2+Math.abs(h-dh)*Number($('pany').value)/200,dw,dh);return x.getImageData(0,0,w,h);}
+function schedule(){if(!img)return;if(picking)cancelPicker('设置已改变，取色已取消');updateCropControls();serial++;busy(true);worker?.terminate();clearTimeout(timer);$('status').textContent='正在更新…';globalThis.Preview?.pending();timer=setTimeout(()=>run(true),70);}
+function run(fast=false){let w=128*Number($('wide').value),h=128*Number($('high').value),id=serial;const quick=fast&&!globalThis.Preview?.hasRegion()&&w*h>65536;if(quick){const scale=256/Math.max(w,h);w=Math.round(w*scale);h=Math.round(h*scale);}const frameOriginal=source(w,h);const s={...settings,algorithm:$('algorithm').value,strength:Number($('strength').value),serpentine:$('serpentine').checked};const code='const processImage='+MapArt.processImage.toString()+';onmessage=e=>{const {data,w,h,s,p}=e.data;postMessage(processImage(data,w,h,s,p))}';const url=URL.createObjectURL(new Blob([code],{type:'text/javascript'}));worker=new Worker(url);URL.revokeObjectURL(url);worker.onerror=e=>{$('status').textContent='处理失败：'+e.message;};worker.onmessage=e=>{if(id!==serial)return;original=frameOriginal;result={...e.data,fullW:128*Number($('wide').value),fullH:128*Number($('high').value),quick};busy(quick);$('status').textContent='最终效果 · '+w+' × '+h+' · '+(w*h).toLocaleString()+' 块地毯';draw();$('materials').innerHTML=MapArt.PALETTE.map((p,i)=>'<div><span class="swatch" style="background:rgb('+p.rgb+')"></span>'+p.name+'：'+result.counts[i]+'<br><small>'+Math.floor(result.counts[i]/64)+' 组 '+result.counts[i]%64+' 个</small></div>').join('');worker.terminate();if(quick){$('status').textContent='快速预览 · 正在计算完整精度';timer=setTimeout(()=>{if(id===serial)run(false)},120);}};worker.postMessage({data:frameOriginal.data,w,h,s,p:MapArt.PALETTE});}
+function draw(){if(result)globalThis.Preview?.render(result,original);}
+$('file').onchange=async()=>{const f=$('file').files[0];if(!f)return;try{const next=await createImageBitmap(f);img?.close();img=next;cancelPicker();globalThis.Preview?.reset();showUpload(f);schedule();}catch(e){$('status').textContent='图片无法读取，请尝试 PNG、JPEG 或 WebP。';}};for(const id of ['wide','high','fit','bg','panx','pany','cropzoom','algorithm','strength','serpentine'])$(id).oninput=()=>{if(id==='wide'||id==='high')$(id).value=Math.max(1,Math.min(8,Math.round(Number($(id).value)||1)));schedule();};for(const id of ['view','zoom','grid'])$(id).onchange=draw;window.onresize=draw;$('reset').onclick=()=>{for(const k in settings)setAdjustment(k,0);$('wb').value=0;schedule();};$('wb').onchange=()=>{if($('wb').value==='custom')return;setAdjustment('temperature',Number($('wb').value));schedule();};function cancelPicker(message=''){
+ picking=false;$('picker').textContent='吸取中性灰';$('picker').setAttribute('aria-pressed','false');$('pickerHint').textContent=message;globalThis.Preview?.syncInteraction();
+}
+$('picker').onclick=()=>{
+ if(picking){cancelPicker('已取消取色');return;}
+ if(!original||!result||$('export').disabled){$('pickerHint').textContent='请上传图片并等待预览完成';return;}
+ globalThis.Preview?.cancelSelect();picking=true;$('picker').textContent='取消取色';$('picker').setAttribute('aria-pressed','true');
+ $('pickerHint').textContent='请点击图片中本应为灰色或白色的位置。保持当前视图，按原图对应位置取色；Esc 取消。';globalThis.Preview?.syncInteraction();
+};
+canvas.onclick=e=>{
+ if(!picking||!original||$('export').disabled)return;
+ const r=canvas.getBoundingClientRect(),x=Math.max(0,Math.min(original.width-1,Math.floor((e.clientX-r.left)/r.width*original.width))),y=Math.max(0,Math.min(original.height-1,Math.floor((e.clientY-r.top)/r.height*original.height))),i=(y*original.width+x)*4,d=original.data;
+ // Solve the same coupled temperature/tint transform used by the image engine.
+ const tint=(d[i+1]-(d[i]+d[i+2])/2)/.39,temperature=(d[i+2]-d[i]-.18*tint)/.9;
+ for(const [key,value]of [['temperature',temperature],['tint',tint]]){setAdjustment(key,value);}
+ $('wb').value='custom';cancelPicker(Math.abs(tint)>100||Math.abs(temperature)>100?'已取色，校正已达到调节范围上限，可继续手动微调。':'已取色，白平衡已更新，当前预览视图保持不变。');schedule();
+};
+
+function save(blob,name){const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(u),30000);}
+$('export').onclick=async()=>{try{const nbt=MapArt.makeNBT(result.indices,result.w,result.h,'Carpet Map Art');const stream=new Blob([nbt]).stream().pipeThrough(new CompressionStream('gzip'));save(await new Response(stream).blob(),'map-art.litematic');}catch(e){$('status').textContent='导出失败，请使用新版 Chrome 或 Edge：'+e.message;}};$('png').onclick=()=>{const c=document.createElement('canvas');c.width=result.w;c.height=result.h;c.getContext('2d').putImageData(new ImageData(result.out,result.w,result.h),0,0);c.toBlob(b=>save(b,'map-art.png'));};$('csv').onclick=()=>save(new Blob(['\ufeff颜色,地毯数量,整组,余数\n'+MapArt.PALETTE.map((p,i)=>[p.name,result.counts[i],Math.floor(result.counts[i]/64),result.counts[i]%64].join(',')).join('\n')],{type:'text/csv;charset=utf-8'}),'材料清单.csv');
+let uploadURL;function showUpload(file){if(uploadURL)URL.revokeObjectURL(uploadURL);uploadURL=URL.createObjectURL(file);$('thumb').src=$('originalImage').src=uploadURL;$('uploadInfo').hidden=false;$('fileInfo').textContent=file.name+' · '+img.width+' × '+img.height;}
+$('thumb').onclick=()=>$('originalDialog').showModal();$('closeOriginal').onclick=()=>$('originalDialog').close();$('replaceImage').onclick=()=>$('file').click();$('centerImage').onclick=()=>{$('panx').value=$('pany').value=0;schedule();};$('resetCrop').onclick=()=>{$('panx').value=$('pany').value=0;$('cropzoom').value=100;schedule();};
+function updateCropControls(){const stretch=$('fit').value==='stretch',w=128*Number($('wide').value),h=128*Number($('high').value),scale=($('fit').value==='cover'?Math.max:Math.min)(w/img.width,h/img.height)*Number($('cropzoom').value)/100;$('cropzoom').disabled=stretch;$('panx').disabled=stretch||Math.abs(w-img.width*scale)<.01;$('pany').disabled=stretch||Math.abs(h-img.height*scale)<.01;$('cropHelp').textContent=stretch?'拉伸铺满无需移动或放大。':'移动图片决定保留的部分；放大后画框外会裁掉。灰色滑块表示该方向没有移动空间。';}
+function splitTiles(indices,w,h){if(w%128||h%128)throw Error('请等待完整精度计算');const tiles=[];for(let row=0;row<h/128;row++)for(let col=0;col<w/128;col++){const data=new Uint8Array(16384);for(let y=0;y<128;y++)data.set(indices.subarray((row*128+y)*w+col*128,(row*128+y)*w+col*128+128),y*128);tiles.push({row,col,data});}return tiles;}
+function zipFiles(files){const locals=[],central=[];let offset=0;const enc=new TextEncoder();const crc=data=>{let c=0xffffffff;for(const b of data){c^=b;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0);}return (c^0xffffffff)>>>0;};for(const file of files){const name=enc.encode(file.name),data=file.data,checksum=crc(data);let b=new Uint8Array(30+name.length),v=new DataView(b.buffer);v.setUint32(0,0x04034b50,true);v.setUint16(4,20,true);v.setUint16(6,0x800,true);v.setUint32(14,checksum,true);v.setUint32(18,data.length,true);v.setUint32(22,data.length,true);v.setUint16(26,name.length,true);b.set(name,30);locals.push(b,data);let c=new Uint8Array(46+name.length),d=new DataView(c.buffer);d.setUint32(0,0x02014b50,true);d.setUint16(4,20,true);d.setUint16(6,20,true);d.setUint16(8,0x800,true);d.setUint32(16,checksum,true);d.setUint32(20,data.length,true);d.setUint32(24,data.length,true);d.setUint16(28,name.length,true);d.setUint32(42,offset,true);c.set(name,46);central.push(c);offset+=b.length+data.length;}const end=new Uint8Array(22),v=new DataView(end.buffer);v.setUint32(0,0x06054b50,true);v.setUint16(8,files.length,true);v.setUint16(10,files.length,true);v.setUint32(12,central.reduce((s,b)=>s+b.length,0),true);v.setUint32(16,offset,true);return new Blob([...locals,...central,end],{type:'application/zip'});}
+$('split').onclick=async()=>{const current=result,revision=serial;const button=$('split');button.disabled=true;try{const tiles=splitTiles(current.indices,current.w,current.h),folder='地图画_'+current.w/128+'×'+current.h/128,files=[],notes=['上方为北方；每块自身左上角为原点。以下 X/Z 相对于整幅地图左上角，所有块高度相同。'];const c=document.createElement('canvas');c.width=current.w;c.height=current.h;const x=c.getContext('2d');x.putImageData(new ImageData(current.out,current.w,current.h),0,0);for(let i=0;i<tiles.length;i++){const t=tiles[i],name='第'+String(t.row+1).padStart(2,'0')+'行_第'+String(t.col+1).padStart(2,'0')+'列';button.textContent='打包 '+(i+1)+' / '+tiles.length;const nbt=MapArt.makeNBT(t.data,128,128,name);const gzip=await new Response(new Blob([nbt]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer();files.push({name:folder+'/分块投影/'+name+'.litematic',data:new Uint8Array(gzip)});notes.push(name+'：X='+t.col*128+'，Z='+t.row*128);x.strokeStyle='white';x.strokeRect(t.col*128+.5,t.row*128+.5,127,127);x.fillStyle='#000b';x.fillRect(t.col*128+6,t.row*128+6,116,24);x.fillStyle='white';x.font='14px sans-serif';x.fillText((t.row+1)+'行 '+(t.col+1)+'列',t.col*128+14,t.row*128+23);}files.push({name:folder+'/拼接说明.txt',data:new TextEncoder().encode(notes.join('\n'))});const png=await new Promise(resolve=>c.toBlob(resolve));files.push({name:folder+'/分块位置图.png',data:new Uint8Array(await png.arrayBuffer())});save(zipFiles(files),folder+'.zip');}catch(e){$('status').textContent='分格导出失败：'+e.message;}finally{button.textContent='分格导出 ZIP';if(serial===revision)button.disabled=false;}};
+
+$('algorithm').addEventListener('change',()=>{$('adaptiveHint').hidden=$('algorithm').value!=='adaptive';});
